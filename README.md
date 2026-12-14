@@ -36,6 +36,16 @@ Abre la dirección que te indique. Para instalarla en el móvil hay que publicar
   - Sincronización: cualquier fila de `gastos_sync` cuyo `data` sea `{ "amount": "12,50 €", "date": "AAAA-MM-DD", "note": "Mercadona", "merchant": "Mercadona", "auto": "pending" }`. Es lo que puede escribir n8n desde un Atajo de iPhone (Siri o la automatización de Apple Pay).
 - **Reglas de comercio** (Ajustes): «si el comercio contiene este texto, va a esta categoría». Se aprenden solas al corregir la categoría de un gasto automático, se sincronizan como `meta:rules` y van en la copia JSON. Hay unas de fábrica (Mercadona, Repsol, Netflix…) en `lib.js`; las tuyas ganan.
 
+## Editar fiados y deudas desde la tarjeta (versión 1.4)
+
+- Toca una persona en «Fiado y deudas» y se despliega su panel (solo uno abierto a la vez):
+  - **− / +** con una cantidad: suma o resta al saldo sin pasar por «Saldar» ni apuntar el movimiento a mano. Si te debe: − = te devuelve una parte, + = le prestas más. Si le debes: − = le pagas una parte, + = te presta más.
+  - **Nombre y total**: cambiar el nombre lo cambia en todos sus movimientos; cambiar el total apunta un «Ajuste del total» por la diferencia (0 = saldado).
+  - **Sus últimos movimientos**: toca uno para editarlo o borrarlo con el editor de siempre.
+- Cada cambio es un movimiento más de Fiado o Deudas con fecha de hoy, así que se sincroniza igual que el resto, queda el historial y cuenta en los totales del mes como antes.
+- Animaciones: el panel se despliega, el importe cuenta hasta el valor nuevo y las personas saldadas se pliegan. Con «Reducir movimiento» activado en el sistema, todo cambia sin animación.
+- La tarjeta no se repinta desde cero al sincronizar: lo que estés escribiendo en el panel no se pierde.
+
 ## Sincronización entre dispositivos (opcional)
 
 La app habla con el workflow de n8n «Gastos - Sincronización», que guarda los datos en la tabla `gastos_sync`.

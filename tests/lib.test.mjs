@@ -367,7 +367,7 @@ test('la copia JSON incluye objetivos y la periodicidad de los recurrentes', () 
 });
 
 // ---------- Fiado y deudas, reglas de comercio y alta rápida ----------
-import { debtKind, debtBalances, debtCategory, normalizeRules, categorize, applyAuto, quickFromParams } from '../lib.js';
+import { debtKind, debtBalances, debtCategory, debtKey, debtMovesOf, debtMove, normalizeRules, categorize, applyAuto, quickFromParams } from '../lib.js';
 
 test('fiado y deudas: categorías fijas, saldo por persona y viaje por CSV y JSON', () => {
   setCategories(null);
@@ -387,7 +387,7 @@ test('fiado y deudas: categorías fijas, saldo por persona y viaje por CSV y JSO
   assert.equal(debtKind(list[2]), 'owed');
   assert.equal(debtKind(list[7]), null);
   assert.deepEqual(debtBalances(list), {
-    people: [{ person: 'María', balance: -6000, count: 2 }, { person: 'Juan', balance: 3000, count: 2 }, { person: 'Sin nombre', balance: 700, count: 1 }],
+    people: [{ key: 'maria', person: 'María', balance: -6000, count: 2 }, { key: 'juan', person: 'Juan', balance: 3000, count: 2 }, { key: 'sin nombre', person: 'Sin nombre', balance: 700, count: 1 }],
     theyOwe: 3700, iOwe: 6000,
   });
   assert.equal(debtCategory('lent', 'income'), 'Fiado');
@@ -395,6 +395,19 @@ test('fiado y deudas: categorías fijas, saldo por persona y viaje por CSV y JSO
   assert.equal(fromCSV(toCSV(list)).expenses[2].person, 'María');
   assert.equal(fromJSON(toJSON(list)).expenses[0].person, 'Juan');
   assert.equal(fromRow(toRow(list[0].id, list[0])).record.person, 'Juan');
+  // Panel de la tarjeta: movimientos de una persona y el movimiento que suma o resta al saldo
+  assert.equal(debtKey({ person: ' JUAN ' }), 'juan');
+  assert.equal(debtKey({ person: '' }), 'sin nombre');
+  assert.deepEqual(debtMovesOf(list, 'juan').map((e) => e.amount).sort(), [2000, 5000]); // el de Comida no cuenta
+  const pick = (m) => m && `${m.type}:${m.category}:${m.amount}`;
+  assert.equal(pick(debtMove(3000, 1000)), 'expense:Fiado:1000'); // te debe 30, le prestas 10 más
+  assert.equal(pick(debtMove(3000, -500)), 'income:Fiado:500'); // te devuelve 5
+  assert.equal(pick(debtMove(-6000, -1500)), 'income:Deudas:1500'); // le debes 60, te presta 15 más
+  assert.equal(pick(debtMove(-6000, 2000)), 'expense:Deudas:2000'); // le pagas 20
+  assert.equal(pick(debtMove(0, 800)), 'expense:Fiado:800'); // sin saldo, manda el signo
+  assert.equal(pick(debtMove(0, -800)), 'income:Deudas:800');
+  assert.equal(debtMove(3000, 0), null);
+  assert.equal(debtMove(3000, 1.5), null);
 });
 
 test('reglas de comercio: las tuyas ganan, ignoran acentos y solo valen categorías que existen', () => {

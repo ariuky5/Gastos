@@ -271,7 +271,7 @@ export function debtBalances(expenses) {
     if (!debtKind(e)) continue;
     const person = String(e.person || '').trim() || 'Sin nombre';
     const key = fold(person);
-    if (!map.has(key)) map.set(key, { person, balance: 0, count: 0 });
+    if (!map.has(key)) map.set(key, { key, person, balance: 0, count: 0 });
     const row = map.get(key);
     row.balance += e.type === 'income' ? -e.amount : e.amount;
     row.count++;
@@ -283,6 +283,23 @@ export function debtBalances(expenses) {
     theyOwe: people.reduce((s, p) => s + Math.max(p.balance, 0), 0),
     iOwe: people.reduce((s, p) => s + Math.max(-p.balance, 0), 0),
   };
+}
+/** Clave de persona en Fiado y Deudas (sin mayúsculas ni tildes; sin nombre = «Sin nombre»). Es la misma que usa debtBalances. */
+export const debtKey = (e) => fold(String(e.person || '').trim() || 'Sin nombre');
+/** Movimientos de Fiado y Deudas de una persona, del más nuevo al más viejo. */
+export const debtMovesOf = (expenses, key) => expenses.filter((e) => debtKind(e) && debtKey(e) === key)
+  .sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+/**
+ * Movimiento que cambia el saldo con una persona. balance > 0: te debe; balance < 0: le debes.
+ * change es lo que se suma al saldo, en céntimos: +X = te debe X más (o le debes X menos); −X = al revés.
+ * Si ya había saldo, se queda en su categoría (Fiado si te debe, Deudas si le debes); si era 0, manda el signo del cambio.
+ * Devuelve null si no hay cambio.
+ */
+export function debtMove(balance, change) {
+  if (!Number.isInteger(change) || change === 0) return null;
+  const kind = (balance || change) > 0 ? 'lent' : 'owed';
+  const type = change > 0 ? 'expense' : 'income';
+  return { kind, type, amount: Math.abs(change), category: debtCategory(kind, type) };
 }
 /** Nombres de persona ya usados en Fiado y Deudas (para sugerirlos al escribir). */
 export const debtPeople = (expenses) => [...new Map(expenses.filter((e) => e.person).map((e) => [fold(e.person), e.person])).values()]
