@@ -5,7 +5,7 @@ import {
   METHODS, categoriesFor, emojiFor, formatCents, centsToInput, parseAmount, todayISO, shiftMonth, monthLabel, dayLabel,
   summarize, budgetRows, normalizeExpense, normalizeRecurring, dueRecurring, toCSV, fromCSV, toJSON, fromJSON,
   EVERY, everyLabel, nextRecurringDate, recurringFromNextDate, normalizeGoals, goalProgress, compareMonths,
-  debtKind, debtCategory, debtBalances, debtPeople, normalizeRules, applyAuto, quickFromParams,
+  debtKind, debtCategory, debtBalances, debtPeople, debtKey, debtMovesOf, debtMove, normalizeRules, applyAuto, quickFromParams,
   setCategories, getCategories, normalizeCategories, normalizeFavorites, normalizeGroups, scopeOf, scopeLabel, inScope, tagsOf, filterExpenses, sortNewestFirst, monthlySeries, niceMax, shortMonth,
 } from './lib.js';
 
@@ -768,42 +768,265 @@ function render() {
 }
 
 // ---------- Fiado y deudas: quién debe qué ----------
+// Cada persona es una fila que se despliega: sumar o restar una cantidad, cambiar el total o el nombre y ver sus
+// movimientos. Nada se edita «por debajo»: cada cambio es un movimiento más de Fiado o Deudas (así se sincroniza
+// igual que el resto y queda el historial). Las filas se reutilizan entre pintados para no perder lo que estés
+// escribiendo cuando llega la sincronización, y para poder animar altas, bajas y cambios de importe.
+const motionOK = () => !matchMedia('(prefers-reduced-motion: reduce)').matches;
+const debtRows = new Map(); // clave de persona -> { li, refs, balance }
+let debtOpenKey = null;
+let debtsPainted = false;
+
+/** Lleva el número de un importe a otro poco a poco (o de golpe si se prefiere sin movimiento). */
+function tweenAmount(node, from, to) {
+  cancelAnimationFrame(node._tween || 0);
+  if (from === to || !motionOK()) { node.textContent = formatCents(to); return; }
+  const t0 = performance.now(), ms = 420;
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / ms), ease = 1 - Math.pow(1 - k, 3);
+    node.textContent = formatCents(Math.round(from + (to - from) * ease));
+    if (k < 1) node._tween = requestAnimationFrame(step);
+  };
+  node._tween = requestAnimationFrame(step);
+}
+/** Repite una animación CSS de una clase (quitar, forzar reflujo, poner). */
+function replay(node, cls) {
+  if (!motionOK()) return;
+  node.classList.remove(cls);
+  void node.offsetWidth;
+  node.classList.add(cls);
+}
+
+function buildDebtRow(key) {
+  const id = 'debt-' + Math.random().toString(36).slice(2, 9);
+  const refs = {
+    who: el('span', { className: 'who' }),
+    amt: el('span', { className: 'amt' }),
+    head: el('button', { type: 'button', className: 'debt-head' }),
+    settle: el('button', { type: 'button', className: 'settle small-btn', textContent: 'Saldar' }),
+    step: el('input', { className: 'debt-step', inputMode: 'decimal', autocomplete: 'off', placeholder: 'Cantidad' }),
+    minus: el('button', { type: 'button', className: 'step-btn', textContent: '−' }),
+    plus: el('button', { type: 'button', className: 'step-btn', textContent: '+' }),
+    stepHint: el('p', { className: 'hint debt-hint' }),
+    name: el('input', { name: 'name', autocomplete: 'off', required: true, maxLength: 60 }),
+    total: el('input', { name: 'total', inputMode: 'decimal', autocomplete: 'off', required: true }),
+    totalLabel: el('span'),
+    msg: el('p', { className: 'msg debt-msg', role: 'status' }),
+    moves: el('ul', { className: 'debt-moves' }),
+    panel: el('div', { className: 'debt-panel', id }),
+  };
+  refs.head.append(refs.who, refs.amt, el('span', { className: 'chev', textContent: '›' }));
+  refs.head.setAttribute('aria-controls', id);
+  refs.step.setAttribute('aria-label', 'Cantidad a sumar o restar');
+  refs.head.lastChild.setAttribute('aria-hidden', 'true');
+  refs.minus.dataset.act = 'minus';
+  refs.plus.dataset.act = 'plus';
+  const form = el('form', { className: 'debt-edit' },
+    el('label', {}, 'Nombre', refs.name),
+    el('label', {}, refs.totalLabel, refs.total),
+    el('button', { type: 'submit', className: 'small-btn', textContent: 'Guardar' }));
+  refs.panel.append(el('div', { className: 'debt-inner' },
+    el('div', { className: 'stepper' }, refs.minus, refs.step, refs.plus),
+    refs.stepHint, form, refs.msg, refs.moves));
+  const li = el('li', { className: 'debt' }, el('div', { className: 'debt-row' }, refs.head, refs.settle), refs.panel);
+  li.dataset.key = key;
+  return { li, refs, balance: undefined, person: '' };
+}
+
+function setDebtOpen(row, open) {
+  row.li.classList.toggle('open', open);
+  row.refs.head.setAttribute('aria-expanded', String(open));
+  row.refs.panel.inert = !open;
+}
+
+function fillDebtRow(row, p) {
+  const { refs } = row;
+  const mine = p.balance > 0;
+  const abs = Math.abs(p.balance);
+  const before = row.balance;
+  row.person = p.person;
+  row.li.classList.toggle('mine', mine);
+  refs.who.textContent = mine ? `${p.person} te debe` : `Le debes a ${p.person}`;
+  refs.amt.className = 'amt ' + (mine ? 'pos' : 'neg');
+  if (before === undefined) refs.amt.textContent = formatCents(abs);
+  else if (before !== p.balance) {
+    tweenAmount(refs.amt, Math.sign(before) === Math.sign(p.balance) ? Math.abs(before) : 0, abs);
+    replay(refs.amt, Math.abs(p.balance) > Math.abs(before) ? 'bump-up' : 'bump-down');
+  }
+  row.balance = p.balance;
+  refs.head.setAttribute('aria-label', `${refs.who.textContent} ${formatCents(abs)}. Toca para editar.`);
+  refs.settle.setAttribute('aria-label', mine ? `Apuntar que ${p.person} te ha devuelto ${formatCents(abs)}` : `Apuntar que has pagado ${formatCents(abs)} a ${p.person}`);
+  refs.minus.setAttribute('aria-label', mine ? `Restar: ${p.person} te devuelve una parte` : `Restar: pagas una parte a ${p.person}`);
+  refs.plus.setAttribute('aria-label', mine ? `Sumar: le prestas más a ${p.person}` : `Sumar: ${p.person} te presta más`);
+  refs.stepHint.textContent = mine ? '− te devuelve una parte · + le prestas más' : '− le pagas una parte · + te presta más';
+  refs.totalLabel.textContent = mine ? 'Te debe en total' : 'Le debes en total';
+  // No pisar lo que se esté escribiendo
+  if (document.activeElement !== refs.name) refs.name.value = p.person === 'Sin nombre' ? '' : p.person;
+  if (document.activeElement !== refs.total) refs.total.value = centsToInput(abs);
+  const moves = debtMovesOf(state.expenses, p.key).slice(0, 6);
+  refs.moves.replaceChildren(...moves.map((e) => {
+    const grows = (e.type === 'expense' ? 1 : -1) * (mine ? 1 : -1) > 0;
+    const b = el('button', { type: 'button', className: 'debt-move' },
+      el('span', { className: 'when', textContent: dayLabel(e.date) }),
+      el('span', { className: 'what', textContent: e.note || e.category }),
+      el('span', { className: 'amt ' + (grows ? 'up' : 'down'), textContent: (grows ? '+' : '−') + formatCents(e.amount) }));
+    b.dataset.id = e.id;
+    b.setAttribute('aria-label', `${dayLabel(e.date)}: ${e.note || e.category}, ${formatCents(e.amount)}. Abrir para editar o borrar.`);
+    return el('li', {}, b);
+  }));
+}
+
 function renderDebts() {
   const { people, theyOwe, iOwe } = debtBalances(state.expenses);
   $('#people').replaceChildren(...debtPeople(state.expenses).map((p) => el('option', { value: p })));
-  $('#debts-total').textContent = people.length ? `Te deben ${formatCents(theyOwe)} · Debes ${formatCents(iOwe)}` : '';
+  const total = $('#debts-total');
+  const totalText = people.length ? `Te deben ${formatCents(theyOwe)} · Debes ${formatCents(iOwe)}` : '';
+  if (total.textContent !== totalText) total.textContent = totalText;
   const list = $('#debts');
-  if (!people.length) {
-    list.replaceChildren(el('li', { className: 'empty', textContent: 'Nada pendiente. Apunta un gasto en «Fiado» cuando prestes dinero, o un ingreso en «Deudas» cuando te lo presten, y aquí verás quién debe qué.' }));
-    return;
+  const animate = debtsPainted && motionOK();
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  const live = new Set(people.map((p) => p.key));
+  // Bajas: se pliegan y desaparecen
+  for (const [key, row] of debtRows) {
+    if (live.has(key)) continue;
+    debtRows.delete(key);
+    if (debtOpenKey === key) debtOpenKey = null;
+    if (!animate) { row.li.remove(); continue; }
+    row.li.style.height = row.li.offsetHeight + 'px';
+    row.li.classList.add('leave');
+    row.li.inert = true;
+    requestAnimationFrame(() => { row.li.style.height = '0px'; });
+    setTimeout(() => row.li.remove(), 380);
   }
-  list.replaceChildren(...people.map((p) => {
-    const mine = p.balance > 0;
-    const btn = el('button', { type: 'button', textContent: 'Saldar' });
-    btn.dataset.person = p.person;
-    btn.setAttribute('aria-label', mine ? `Apuntar que ${p.person} te ha devuelto ${formatCents(p.balance)}` : `Apuntar que has pagado ${formatCents(-p.balance)} a ${p.person}`);
-    return el('li', {},
-      el('span', { className: 'who', textContent: mine ? `${p.person} te debe` : `Le debes a ${p.person}` }),
-      el('span', { className: 'amt ' + (mine ? 'pos' : 'neg'), textContent: formatCents(Math.abs(p.balance)) }), btn);
+  // Altas y cambios, en el orden de debtBalances
+  let empty = list.querySelector('li.empty');
+  let prev = null;
+  for (const p of people) {
+    let row = debtRows.get(p.key);
+    if (!row) {
+      row = buildDebtRow(p.key);
+      debtRows.set(p.key, row);
+      setDebtOpen(row, false);
+      if (animate) row.li.classList.add('enter');
+    }
+    fillDebtRow(row, p);
+    const want = prev ? prev.nextElementSibling : list.firstElementChild;
+    if (want !== row.li) list.insertBefore(row.li, want);
+    prev = row.li;
+  }
+  if (debtOpenKey && !debtRows.has(debtOpenKey)) debtOpenKey = null;
+  if (focused && focused.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+  if (!people.length) {
+    if (!empty) {
+      empty = el('li', { className: 'empty', textContent: 'Nada pendiente. Apunta un gasto en «Fiado» cuando prestes dinero, o un ingreso en «Deudas» cuando te lo presten, y aquí verás quién debe qué.' });
+      if (animate) empty.classList.add('enter');
+      list.append(empty);
+    }
+  } else if (empty) empty.remove();
+  debtsPainted = true;
+}
+
+/** Apunta hoy un movimiento de Fiado o Deudas que cambia el saldo con una persona en `change` céntimos. */
+async function addDebtMove(person, balance, change, note) {
+  const m = debtMove(balance, change);
+  if (!m) return false;
+  await saveExpense(normalizeExpense({
+    type: m.type, amount: m.amount, category: m.category, person: person === 'Sin nombre' ? '' : person,
+    date: todayISO(), method: prefs.get('method', METHODS[0]), note,
   }));
+  return true;
+}
+const debtRowOf = (node) => { const li = node && node.closest('li.debt'); return li ? debtRows.get(li.dataset.key) : null; };
+const debtNow = (key) => debtBalances(state.expenses).people.find((x) => x.key === key);
+function afterDebtChange(row, text, isError = false) {
+  state.month = todayISO().slice(0, 7);
+  render();
+  if (row && row.li.isConnected && !row.li.classList.contains('leave')) showMsg(row.refs.msg, text, isError);
+  else showMsg($('#list-msg'), text, isError);
+  if (!isError) queueSync();
 }
 
 $('#debts').addEventListener('click', async (ev) => {
   const btn = ev.target.closest('button');
-  const p = btn && debtBalances(state.expenses).people.find((x) => x.person === btn.dataset.person);
+  if (!btn) return;
+  // Un movimiento de la lista: se abre el editor de siempre
+  if (btn.classList.contains('debt-move')) return openEdit(btn.dataset.id);
+  const row = debtRowOf(btn);
+  if (!row) return;
+  const key = row.li.dataset.key;
+  if (btn.classList.contains('debt-head')) {
+    const open = debtOpenKey !== key;
+    for (const [k, r] of debtRows) setDebtOpen(r, open && k === key);
+    debtOpenKey = open ? key : null;
+    showMsg(row.refs.msg, '');
+    return;
+  }
+  const p = debtNow(key);
   if (!p) return;
   const mine = p.balance > 0;
-  const amount = Math.abs(p.balance);
-  if (!confirm(mine ? `¿Apuntar hoy que ${p.person} te ha devuelto ${formatCents(amount)}?` : `¿Apuntar hoy que has pagado ${formatCents(amount)} a ${p.person}?`)) return;
-  const type = mine ? 'income' : 'expense';
-  await saveExpense(normalizeExpense({
-    type, amount, category: debtCategory(mine ? 'lent' : 'owed', type), person: p.person === 'Sin nombre' ? '' : p.person,
-    date: todayISO(), method: prefs.get('method', METHODS[0]), note: mine ? 'Devolución' : 'Pago de deuda',
-  }));
-  state.month = todayISO().slice(0, 7);
-  render();
-  showMsg($('#list-msg'), mine ? `Saldado: ${p.person} ya no te debe nada.` : `Saldado: ya no le debes nada a ${p.person}.`);
-  queueSync();
+  if (btn.classList.contains('settle')) {
+    const amount = Math.abs(p.balance);
+    if (!confirm(mine ? `¿Apuntar hoy que ${p.person} te ha devuelto ${formatCents(amount)}?` : `¿Apuntar hoy que has pagado ${formatCents(amount)} a ${p.person}?`)) return;
+    await addDebtMove(p.person, p.balance, -p.balance, mine ? 'Devolución' : 'Pago de deuda');
+    return afterDebtChange(row, mine ? `Saldado: ${p.person} ya no te debe nada.` : `Saldado: ya no le debes nada a ${p.person}.`);
+  }
+  const act = btn.dataset.act;
+  if (act !== 'plus' && act !== 'minus') return;
+  const cents = parseAmount(row.refs.step.value);
+  if (!cents) {
+    showMsg(row.refs.msg, 'Escribe primero la cantidad (por ejemplo 5 o 12,50).', true);
+    replay(row.refs.step, 'shake');
+    return row.refs.step.focus();
+  }
+  const sign = mine ? 1 : -1;
+  const change = (act === 'plus' ? 1 : -1) * sign * cents;
+  const note = act === 'plus' ? (mine ? 'Más fiado' : 'Más deuda') : (mine ? 'Devuelve una parte' : 'Pago de una parte');
+  await addDebtMove(p.person, p.balance, change, note);
+  row.refs.step.value = '';
+  const after = p.balance + change;
+  const text = after === 0 ? (mine ? `Saldado: ${p.person} ya no te debe nada.` : `Saldado: ya no le debes nada a ${p.person}.`)
+    : `${act === 'plus' ? 'Sumado' : 'Restado'} ${formatCents(cents)}. ${after > 0 ? `${p.person} te debe ${formatCents(after)}` : `Le debes ${formatCents(-after)} a ${p.person}`}.`;
+  afterDebtChange(row, text);
+});
+
+// Guardar nombre y total: el total se ajusta con un movimiento por la diferencia; el nombre se cambia en todos sus movimientos.
+$('#debts').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const row = debtRowOf(ev.target);
+  const p = row && debtNow(row.li.dataset.key);
+  if (!p) return;
+  const name = row.refs.name.value.trim();
+  if (!name) return showMsg(row.refs.msg, 'Escribe el nombre de la persona.', true);
+  const total = /^\s*0+([.,]0*)?\s*€?\s*$/.test(row.refs.total.value) ? 0 : parseAmount(row.refs.total.value);
+  if (total === null) return showMsg(row.refs.msg, 'El total no es un importe válido.', true);
+  const mine = p.balance > 0;
+  const change = (mine ? 1 : -1) * total - p.balance;
+  const renamed = name !== p.person;
+  if (!renamed && !change) return showMsg(row.refs.msg, 'No has cambiado nada.');
+  let moved = 0;
+  if (renamed) {
+    for (const e of debtMovesOf(state.expenses, p.key)) {
+      await saveExpense({ ...e, person: name, updatedAt: stampAfter(e) });
+      moved++;
+    }
+    // La fila sigue abierta con la clave nueva (si el nombre nuevo ya existía, se juntan)
+    const newKey = debtKey({ person: name });
+    if (newKey !== p.key) {
+      debtRows.delete(p.key);
+      row.li.dataset.key = newKey;
+      const other = debtRows.get(newKey);
+      if (other) { other.li.remove(); }
+      debtRows.set(newKey, row);
+      if (debtOpenKey === p.key) debtOpenKey = newKey;
+    }
+  }
+  if (change) await addDebtMove(name, p.balance, change, 'Ajuste del total');
+  document.activeElement && row.li.contains(document.activeElement) && document.activeElement.blur();
+  const parts = [];
+  if (renamed) parts.push(`Ahora se llama ${name} (${moved} ${moved === 1 ? 'movimiento' : 'movimientos'})`);
+  if (change) parts.push(total ? `total cambiado a ${formatCents(total)}` : 'saldado');
+  const text = parts.join('; ') + '.';
+  afterDebtChange(row, text.charAt(0).toUpperCase() + text.slice(1));
 });
 
 // ---------- Movimientos automáticos: categorizar los pendientes ----------

@@ -55,7 +55,7 @@ const api = http.createServer((req, res) => {
   const step = (name) => console.log('ok -', name);
 
   async function device(name, opts = {}, offsetMs = 0) {
-    const ctx = await browser.newContext({ ...devices['iPhone 13'], locale: 'es-ES', timezoneId: 'Europe/Madrid', acceptDownloads: true, ...opts });
+    const ctx = await browser.newContext({ ...devices['iPhone 13'], locale: 'es-ES', timezoneId: 'Europe/Madrid', acceptDownloads: true, reducedMotion: 'reduce', ...opts });
     await ctx.addInitScript(() => localStorage.setItem('gastos.sync.unlocked', '1'));
     const page = await ctx.newPage();
     // Todos los dispositivos comparten la misma línea temporal, que avanza en tiempo real desde NOW.
@@ -164,7 +164,7 @@ const api = http.createServer((req, res) => {
   await add('100', 'Deudas', { person: 'María', income: true });
   await add('20', 'Fiado', { person: 'juan', income: true, note: 'bizum' });
   assert.match(await text('#debts-total'), /^Te deben 30,00 € · Debes 100,00 €$/);
-  assert.deepEqual((await page.locator('#debts li').allTextContents()).map(eur), ['Le debes a María100,00 €Saldar', 'Juan te debe30,00 €Saldar']);
+  assert.deepEqual((await page.locator('#debts > li:not(.leave) .debt-row').allTextContents()).map(eur), ['Le debes a María100,00 €›Saldar', 'Juan te debe30,00 €›Saldar']);
   assert.ok((await items()).some((x) => /Fiado · Juan/.test(x)));
   assert.equal(await page.locator('#people option').count(), 2);
   // Editar: la persona se puede cambiar y solo sale en estas categorías
@@ -178,12 +178,12 @@ const api = http.createServer((req, res) => {
   await page.waitForFunction(() => !document.querySelector('#edit-dialog').open);
   assert.match(await text('#debts-total'), /^Te deben 40,00 € · Debes 100,00 €$/);
   // Saldar apunta el movimiento contrario
-  await page.click('#debts li:has-text("Juan") button');
+  await page.click('#debts > li:has-text("Juan") .settle');
   await page.waitForFunction(() => /Saldado/.test(document.querySelector('#list-msg').textContent));
   assert.match(await text('#list-msg'), /Saldado: Juan ya no te debe nada/);
-  assert.deepEqual((await page.locator('#debts li').allTextContents()).map(eur), ['Le debes a María100,00 €Saldar']);
+  assert.deepEqual((await page.locator('#debts > li:not(.leave) .debt-row').allTextContents()).map(eur), ['Le debes a María100,00 €›Saldar']);
   assert.ok((await items()).some((x) => /Devolución.*\+40,00 €/.test(x)));
-  await page.click('#debts li:has-text("María") button');
+  await page.click('#debts > li:has-text("María") .settle');
   await page.waitForFunction(() => /Nada pendiente/.test(document.querySelector('#debts').textContent));
   assert.match(await text('#debts'), /Nada pendiente/);
   assert.ok((await items()).some((x) => /Pago de deuda.*100,00 €/.test(x)));
